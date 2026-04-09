@@ -1,60 +1,101 @@
-import './style.css'
-import typescriptLogo from './assets/typescript.svg'
-import viteLogo from './assets/vite.svg'
-import heroImg from './assets/hero.png'
-import { setupCounter } from './counter.ts'
+import { initState, updateGame, applyEvolutionChoice, buildHabitat, getEvolutionChoices } from "./game";
+import { render } from "./renderer";
+import { createInputState, bindInput } from "./input";
+import { buildUI, updateHUD, setMsg, showEvolutionPanel } from "./ui";
+import { submitScore, getBestScore, getHighScores } from "./save";
+import { TICK_MS } from "./constants";
+import type { GameState } from "./types";
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-<section id="center">
-  <div class="hero">
-    <img src="${heroImg}" class="base" width="170" height="179">
-    <img src="${typescriptLogo}" class="framework" alt="TypeScript logo"/>
-    <img src=${viteLogo} class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
-  </div>
-  <button id="counter" type="button" class="counter"></button>
-</section>
+function main() {
+  const root = document.getElementById("app") ?? document.getElementById("root") ?? document.body;
+  if (!root) {
+    throw new Error("Element de montage introuvable: #app ou #root");
+  }
+  const ui = buildUI(root);
 
-<div class="ticks"></div>
+  const canvas = document.getElementById("game-canvas") as HTMLCanvasElement;
+  const ctx = canvas.getContext("2d")!;
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#documentation-icon"></use></svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank">
-          <img class="logo" src=${viteLogo} alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://www.typescriptlang.org" target="_blank">
-          <img class="button-icon" src="${typescriptLogo}" alt="">
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#social-icon"></use></svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li><a href="https://github.com/vitejs/vite" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#github-icon"></use></svg>GitHub</a></li>
-      <li><a href="https://chat.vite.dev/" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#discord-icon"></use></svg>Discord</a></li>
-      <li><a href="https://x.com/vite_js" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#x-icon"></use></svg>X.com</a></li>
-      <li><a href="https://bsky.app/profile/vite.dev" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#bluesky-icon"></use></svg>Bluesky</a></li>
-    </ul>
-  </div>
-</section>
+  let state: GameState = initState();
+  const input = createInputState();
+  bindInput(input, canvas);
 
-<div class="ticks"></div>
-<section id="spacer"></section>
-`
+  let prevEvoPending = false;
+  let gameOverSubmitted = false;
 
-setupCounter(document.querySelector<HTMLButtonElement>('#counter')!)
+  function refreshBest() {
+    const bestEl = document.getElementById("best-score");
+    if (bestEl) bestEl.textContent = getBestScore().toLocaleString();
+  }
+  refreshBest();
+
+  // High scores panel
+  document.getElementById("scores-btn")?.addEventListener("click", () => {
+    const panel = document.getElementById("scores-panel");
+    if (!panel) return;
+    const scores = getHighScores();
+    const tbody = document.getElementById("scores-tbody")!;
+    tbody.innerHTML = scores.length === 0
+      ? `<tr><td colspan="4" style="text-align:center;color:#555;padding:12px;">Aucun score enregistré</td></tr>`
+      : scores.map((s, i) => `
+        <tr style="border-top:1px solid rgba(255,255,255,0.06);">
+          <td style="padding:6px 8px;color:#666;">${i + 1}</td>
+          <td style="padding:6px 8px;color:#e0e0e0;font-weight:600;">${s.score.toLocaleString()}</td>
+          <td style="padding:6px 8px;color:#888;">${s.kills} kills · ${s.evolutions} évol.</td>
+          <td style="padding:6px 8px;color:#555;font-size:11px;">${s.date}</td>
+        </tr>`).join("");
+    panel.style.display = panel.style.display === "none" ? "block" : "none";
+  });
+  document.getElementById("scores-close")?.addEventListener("click", () => {
+    const panel = document.getElementById("scores-panel");
+    if (panel) panel.style.display = "none";
+  });
+
+  document.getElementById("restart-btn")!.addEventListener("click", () => {
+    state = initState();
+    gameOverSubmitted = false;
+    prevEvoPending = false;
+    setMsg(ui, "Bonne chasse ! Flèches / ZQSD pour bouger.");
+    refreshBest();
+  });
+
+  let lastTime = 0;
+  let accumulator = 0;
+
+  function loop(now: number) {
+    const delta = Math.min(now - lastTime, 100);
+    lastTime = now;
+    accumulator += delta;
+    while (accumulator >= TICK_MS) {
+      updateGame(state, input);
+      accumulator -= TICK_MS;
+    }
+
+    if (state.evoPending && !prevEvoPending) {
+      showEvolutionPanel(ui, state, (idx, isPhaseUnlock) => {
+        if (!isPhaseUnlock) {
+          const { upgrades } = getEvolutionChoices(state);
+          if (upgrades[idx]?.label?.toLowerCase().includes("habitat")) buildHabitat(state);
+        }
+        applyEvolutionChoice(state, idx, isPhaseUnlock);
+        setMsg(ui, isPhaseUnlock ? "🌟 Grande évolution !" : "✔ Amélioration appliquée !");
+      });
+    }
+    prevEvoPending = state.evoPending;
+
+    if (state.gameOver && !gameOverSubmitted) {
+      gameOverSubmitted = true;
+      submitScore(state);
+      refreshBest();
+    }
+
+    render(ctx, state, state.tick);
+    updateHUD(ui, state);
+    requestAnimationFrame(loop);
+  }
+
+  setMsg(ui, "🎮 Flèches / ZQSD pour bouger. Mangez les proies, tuez les ennemis, évoluez !");
+  requestAnimationFrame((now) => { lastTime = now; loop(now); });
+}
+
+main();
